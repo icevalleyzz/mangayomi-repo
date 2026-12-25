@@ -1,0 +1,463 @@
+const mangayomiSources = [{
+    "id": 553341878,
+    "name": "애니라이프",
+    "lang": "ko",
+    "baseUrl": "https://anilife01.tv",
+    "iconUrl": "https://example.com/icon/anilife.png",
+    "version": "1.0.0",
+    "sourceCodeLanguage": 1,
+    "itemType": 1,
+    "isManga": false,
+    "isNsfw": false,
+    "notes": "사이트 주소가 바뀌면 소스 설정의 사이트 주소를 변경하세요."
+}
+];
+
+const USER_AGENT = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
+const CATALOG_VERSION = "catalog-media-2";
+const DETAIL_VERSION = "playback-url-v1";
+const PAGE_LIMIT = 24;
+const BUNNY_ORIGIN = "https://bunny-video.com";
+
+// Sort options shown in the filter sheet: [API value, label]. The first entry is the default.
+const SORTS = [["latest", "최신순"], ["popular", "인기순"], ["rating", "평점순"], ["title", "제목순"]];
+const STATUSES = ["완결", "방영중", "방영예정"];
+const DAYS = ["월", "화", "수", "목", "금", "토", "일"];
+const FORMATS = ["TV", "Movie", "OVA", "ONA"];
+// Years published by /api/meta?v=catalog-meta-1 (2026-12-25).
+const YEARS = [2026, 2025, 2024, 2023, 2022, 2021, 2020, 2019, 2018, 2017, 2016, 2015, 2014, 2013, 2012, 2011,
+    2010, 2009, 2008, 2007, 2006, 2005, 2004, 2003, 2002, 2001, 2000, 1999, 1998, 1997, 1996, 1995, 1994, 1993,
+    1992, 1991, 1990, 1989, 1988, 1987, 1986, 1985, 1984, 1983, 1981, 1979, 1977, 1975, 1966, 1965];
+// Top 40 genres by work count from /api/meta?v=catalog-meta-1 (2026-12-25).
+const GENRES = ["코미디", "액션", "판타지", "드라마", "모험", "로맨스", "일상", "SF", "초자연", "미스터리",
+    "에치", "애니메이션", "스포츠", "음악", "메카", "심리", "호러", "마법소녀", "스릴러", "가족",
+    "Sci-Fi & Fantasy", "소년", "Action & Adventure", "서스펜스", "학원", "이세계", "Kids", "키즈", "미식", "중국 애니",
+    "성인 캐스트", "역사", "청년", "BL", "초능력", "환생", "밀리터리", "GL", "우주", "아방가르드"];
+const STATUS_CODES = { "방영중": 0, "완결": 1, "방영예정": 5 };
+
+// QuickJS has no URL global. Resolve HTTP(S) references against the containing page.
+function absoluteUrl(value, base) {
+    value = String(value || "").trim();
+    if (!value) return "";
+    if (/^[a-z][a-z0-9+.-]*:/i.test(value)) {
+        if (!/^https?:\/\/[^/?#\s]+/i.test(value)) throw new Error("Unsupported URL.");
+        return value;
+    }
+    const match = /^(https?):\/\/([^/?#]+)([^?#]*)(\?[^#]*)?/i.exec(base);
+    if (!match) throw new Error("Bad base URL.");
+    if (value.startsWith("//")) return absoluteUrl(match[1] + ":" + value, base);
+    const origin = match[1] + "://" + match[2];
+    const path = match[3] || "/";
+    if (value.startsWith("#")) return origin + path + (match[4] || "") + value;
+    if (value.startsWith("?")) return origin + path + value;
+    const parts = /^([^?#]*)([\s\S]*)$/.exec(value);
+    const segments = (parts[1].startsWith("/") ? parts[1] : path.slice(0, path.lastIndexOf("/") + 1) + parts[1]).split("/");
+    const resolved = [];
+    for (const part of segments) {
+        if (part === "..") { if (resolved.length > 1) resolved.pop(); }
+        else if (part !== ".") resolved.push(part);
+    }
+    const directory = /(?:^|\/)(?:\.|\.\.)$/.test(parts[1]);
+    return origin + (resolved.join("/") || "/") + (directory && resolved.length > 1 ? "/" : "") + parts[2];
+}
+
+function coverUrl(value, base) {
+    try { return absoluteUrl(value, base); } catch { return ""; }
+}
+
+function cleanText(value) {
+    return String(value == null ? "" : value).replace(/\s+/g, " ").trim();
+}
+
+function encodeQuery(pairs) {
+    const out = [];
+    for (const [key, value] of pairs) {
+        if (value == null || value === "") continue;
+        out.push(encodeURIComponent(key) + "=" + encodeURIComponent(String(value)));
+    }
+    return out.join("&");
+}
+
+function randomSid() {
+    const chars = "abcdefghijklmnopqrstuvwxyz0123456789";
+    let out = "";
+    for (let i = 0; i < 24; i++) out += chars[Math.floor(Math.random() * chars.length)];
+    return out;
+}
+
+// Reads the balanced {...} object that follows a marker in a script body.
+function jsonAfter(text, marker) {
+    const source = String(text || "");
+    const at = source.indexOf(marker);
+    if (at < 0) return null;
+    let start = at + marker.length;
+    while (start < source.length && /\s/.test(source[start])) start++;
+    if (source[start] !== "{") return null;
+    let depth = 0, inString = false, escaped = false;
+    for (let i = start; i < source.length; i++) {
+        const ch = source[i];
+        if (inString) {
+            if (escaped) escaped = false;
+            else if (ch === "\\") escaped = true;
+            else if (ch === '"') inString = false;
+            continue;
+        }
+        if (ch === '"') inString = true;
+        else if (ch === "{") depth++;
+        else if (ch === "}") {
+            depth--;
+            if (depth === 0) return source.slice(start, i + 1);
+        }
+    }
+    return null;
+}
+
+// Finds one cookie as "name=value" in the response's Set-Cookie header(s).
+function setCookiePair(headers, name) {
+    if (!headers) return "";
+    let raw = headers["set-cookie"] || headers["Set-Cookie"] || "";
+    if (Array.isArray(raw)) raw = raw.join("\n");
+    raw = String(raw);
+    const re = new RegExp("(?:^|[\\n,;]\\s*)" + name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "=([^;,\\s]+)", "i");
+    const m = re.exec(raw);
+    return m ? name + "=" + m[1] : "";
+}
+
+function parseMasterPlaylist(body, base) {
+    const out = [], seen = new Set();
+    const lines = String(body || "").split(/\r?\n/);
+    let pending = null;
+    for (const raw of lines) {
+        const line = raw.trim();
+        if (!line) continue;
+        if (line.startsWith("#EXT-X-STREAM-INF:")) {
+            const height = Number((/RESOLUTION=\d+x(\d+)/i.exec(line) || [])[1] || 0);
+            const bandwidth = Number((/BANDWIDTH=(\d+)/i.exec(line) || [])[1] || 0);
+            pending = { height, bandwidth };
+            continue;
+        }
+        if (line.startsWith("#")) continue;
+        if (!pending) continue;
+        const url = absoluteUrl(line, base);
+        if (url && !seen.has(url)) {
+            seen.add(url);
+            out.push({ url, height: pending.height, bandwidth: pending.bandwidth });
+        }
+        pending = null;
+    }
+    return out;
+}
+
+function episodeDate(value) {
+    const text = cleanText(value);
+    if (!text) return null;
+    // The site lists Korean calendar dates (KST).
+    const ms = /^\d{4}-\d{2}-\d{2}$/.test(text) ? Date.parse(text + "T00:00:00+09:00") : Date.parse(text);
+    return Number.isFinite(ms) ? String(ms) : null;
+}
+
+function episodeName(episode) {
+    const number = Number(episode && episode.number);
+    const title = cleanText(episode && episode.title);
+    if (!title) return Number.isFinite(number) ? `${number}화` : "에피소드";
+    if (!Number.isFinite(number)) return title;
+    if (/^\d+(\.\d+)?$/.test(title)) return `${title}화`;
+    const escaped = String(episode.number).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const hasNumber = new RegExp(`(^|[^0-9])${escaped}(\\s*화|[^0-9]|$)`).test(title);
+    if (hasNumber) return title;
+    return `${number}화 - ${title}`;
+}
+
+class DefaultExtension extends MProvider {
+    get supportsLatest() { return true; }
+
+    // Seconds. Without it a stalled request has no limit and uses up the app's 40 s per call.
+    get client() { return this._client || (this._client = new Client({ timeout: 15 })); }
+
+    pref(key) { try { return String(new SharedPreferences().get(key) || "").trim(); } catch { return ""; } }
+
+    get baseUrl() {
+        const url = (this.pref("base_url") || this.source.baseUrl).replace(/\/+$/, "");
+        if (!/^https?:\/\/[^\/\s?#@]+$/i.test(url))
+            throw new Error("사이트 주소는 경로·쿼리·인증 정보 없는 http(s) 주소로 입력하세요.");
+        return url;
+    }
+
+    getHeaders(url) {
+        // The app passes the metadata baseUrl here; the base_url setting must win over it.
+        const origin = /^https?:\/\/[^\/?#]+/i.exec(url || "")?.[0];
+        return { "User-Agent": USER_AGENT, Referer: (!origin || origin === this.source.baseUrl ? this.baseUrl : origin) + "/" };
+    }
+
+    getSourcePreferences() {
+        return [{
+            key: "base_url",
+            editTextPreference: {
+                title: "사이트 주소",
+                summary: "비워 두면 기본 주소(https://anilife01.tv)",
+                value: "", dialogTitle: "사이트 주소",
+                dialogMessage: "예: https://anilife01.tv"
+            }
+        }];
+    }
+
+    apiHeaders(extra) {
+        return Object.assign({
+            "User-Agent": USER_AGENT,
+            "Accept": "application/json",
+            "Referer": this.baseUrl + "/"
+        }, extra || {});
+    }
+
+    async httpGet(url, headers) {
+        let last = null;
+        for (let attempt = 0; attempt < 2; attempt++) {
+            const res = await this.client.get(url, headers);
+            if (res.statusCode >= 200 && res.statusCode < 300) return res;
+            last = res;
+            if (![408, 500, 502, 503, 504].includes(res.statusCode) || attempt === 1) break;
+            await new Promise(r => setTimeout(r, 800));
+        }
+        throw new Error(`요청 실패 (HTTP ${last ? last.statusCode : 0}).`);
+    }
+
+    async apiJson(path) {
+        const url = absoluteUrl(path, this.baseUrl + "/");
+        const res = await this.httpGet(url, this.apiHeaders());
+        let data;
+        try { data = JSON.parse(res.body); } catch { throw new Error("사이트 응답을 해석하지 못했습니다."); }
+        if (!data || typeof data !== "object") throw new Error("사이트 응답이 올바르지 않습니다.");
+        return data;
+    }
+
+    toPage(data) {
+        const items = Array.isArray(data && data.items) ? data.items : [];
+        const list = [], seen = new Set();
+        for (const item of items) {
+            const id = String(item && item.id != null ? item.id : "").trim();
+            if (!/^\d+$/.test(id) || seen.has(id)) continue;
+            const name = cleanText(item.title);
+            if (!name) continue;
+            seen.add(id);
+            list.push({
+                name,
+                link: `/content/${id}`,
+                imageUrl: coverUrl(item.image || item.bannerImage, this.baseUrl + "/")
+            });
+        }
+        const pagination = (data && data.pagination) || {};
+        const page = Number(pagination.page), pages = Number(pagination.pages);
+        return { list, hasNextPage: list.length > 0 && Number.isFinite(page) && Number.isFinite(pages) && page < pages };
+    }
+
+    catalog(pairs) {
+        const query = encodeQuery([["v", CATALOG_VERSION], ["limit", PAGE_LIMIT]].concat(pairs));
+        return this.apiJson("/api/anime?" + query).then(data => this.toPage(data));
+    }
+
+    getPopular(page) {
+        if (!Number.isInteger(page) || page < 1) throw new Error("잘못된 페이지 번호입니다.");
+        return this.catalog([["page", page], ["sort", "popular"], ["scope", "popular"]]);
+    }
+
+    getLatestUpdates(page) {
+        if (!Number.isInteger(page) || page < 1) throw new Error("잘못된 페이지 번호입니다.");
+        return this.catalog([["page", page], ["sort", "latest"], ["scope", "updates"]]);
+    }
+
+    search(query, page, filters) {
+        if (!Number.isInteger(page) || page < 1) throw new Error("잘못된 페이지 번호입니다.");
+        const list = Array.isArray(filters) ? filters : [];
+        const pick = type => list.find(f => f && f.type === type) || null;
+        const selectValue = (type, fallback) => {
+            const filter = pick(type);
+            return filter && Array.isArray(filter.values) && filter.values[filter.state]
+                ? String(filter.values[filter.state].value) : fallback;
+        };
+        const pairs = [
+            ["page", page],
+            ["sort", selectValue("sort", "latest")],
+            ["q", cleanText(query)],
+            ["year", selectValue("year", "")],
+            ["status", selectValue("status", "")],
+            ["day", selectValue("day", "")],
+            ["format", selectValue("format", "")]
+        ];
+        const genreFilter = pick("genre");
+        const genres = genreFilter && Array.isArray(genreFilter.state)
+            ? genreFilter.state.filter(e => e && e.state === true && e.value).map(e => String(e.value)) : [];
+        const queryParts = encodeQuery([["v", CATALOG_VERSION], ["limit", PAGE_LIMIT]].concat(pairs));
+        // The server splits genre on raw commas, so encode each name and keep the comma.
+        const genrePart = genres.length ? "&genre=" + genres.map(g => encodeURIComponent(g)).join(",") : "";
+        return this.apiJson("/api/anime?" + queryParts + genrePart).then(data => this.toPage(data));
+    }
+
+    getFilterList() {
+        const options = entries => entries.map(([value, label]) => ({ type_name: "SelectOption", name: label, value }));
+        return [
+            {
+                type_name: "SelectFilter", type: "sort", name: "정렬", state: 0,
+                values: options(SORTS.map(([value, label]) => [value, label]))
+            },
+            {
+                type_name: "SelectFilter", type: "year", name: "연도", state: 0,
+                values: options([["", "전체"]].concat(YEARS.map(y => [String(y), `${y}년`])))
+            },
+            {
+                type_name: "SelectFilter", type: "status", name: "상태", state: 0,
+                values: options([["", "전체"]].concat(STATUSES.map(s => [s, s])))
+            },
+            {
+                type_name: "SelectFilter", type: "day", name: "요일", state: 0,
+                values: options([["", "전체"]].concat(DAYS.map(d => [d, d + "요일"])))
+            },
+            {
+                type_name: "SelectFilter", type: "format", name: "유형", state: 0,
+                values: options([["", "전체"]].concat(FORMATS.map(f => [f, f])))
+            },
+            {
+                type_name: "GroupFilter", type: "genre", name: "장르",
+                state: GENRES.map(g => ({ type_name: "CheckBox", name: g, value: g, state: false }))
+            }
+        ];
+    }
+
+    async getDetail(url) {
+        const text = String(url || "").trim();
+        const match = /\/(?:content|contents|anime)\/(\d+)(?:[/?#]|$)/.exec(text) || /^(\d+)$/.exec(text);
+        if (!match) throw new Error("잘못된 작품 주소입니다.");
+        const id = match[1];
+        const data = await this.apiJson(`/api/anime/${id}?v=${DETAIL_VERSION}`);
+        const item = data && data.item;
+        if (!item) throw new Error("작품 정보를 찾지 못했습니다.");
+        const name = cleanText(item.title);
+        if (!name) throw new Error("작품 제목을 찾지 못했습니다.");
+        const episodes = Array.isArray(item.episodes) ? item.episodes.slice() : [];
+        const chapters = episodes.reverse().map(episode => {
+            const key = String(episode && episode.key != null ? episode.key : (episode && episode.number != null ? episode.number : "")).trim();
+            const playback = cleanText(episode && episode.playbackUrl) || `/api/playback/${id}/${encodeURIComponent(key)}`;
+            return {
+                name: episodeName(episode),
+                url: playback,
+                dateUpload: episodeDate(episode && episode.date),
+                scanlator: null
+            };
+        });
+        const genres = [];
+        for (const value of [].concat(item.genres || [], item.tags || [])) {
+            const g = cleanText(value);
+            if (g && !genres.includes(g)) genres.push(g);
+        }
+        return {
+            name,
+            link: `/content/${id}`,
+            imageUrl: coverUrl(item.image || item.bannerImage, this.baseUrl + "/"),
+            description: String(item.description || "").trim(),
+            author: cleanText(item.studio || item.director),
+            artist: cleanText(item.director),
+            genre: genres,
+            status: STATUS_CODES[cleanText(item.status)] ?? 5,
+            chapters
+        };
+    }
+
+    // POST /api/playback/session -> token + __Secure-anl_play cookie, then GET the episode's playback JSON.
+    async playback(episodeUrl) {
+        const sessionUrl = absoluteUrl("/api/playback/session", this.baseUrl + "/");
+        let lastError = "";
+        for (let attempt = 0; attempt < 2; attempt++) {
+            const sessionRes = await this.client.post(sessionUrl, this.apiHeaders({ "X-Anilife-Player": "1" }), "");
+            let session = null;
+            try { session = JSON.parse(sessionRes.body); } catch { session = null; }
+            const token = session && typeof session.token === "string" ? session.token : "";
+            if (sessionRes.statusCode < 200 || sessionRes.statusCode >= 300 || !token) {
+                lastError = (session && session.error) || `재생 세션을 만들지 못했습니다. (HTTP ${sessionRes.statusCode})`;
+                continue;
+            }
+            const headers = this.apiHeaders({
+                "X-Anilife-Playback": token,
+                "X-Anilife-Delivery": "source-v1"
+            });
+            const cookie = setCookiePair(sessionRes.headers, "__Secure-anl_play");
+            if (cookie) headers.Cookie = cookie;
+            const res = await this.client.get(episodeUrl, headers);
+            let data = null;
+            try { data = JSON.parse(res.body); } catch { data = null; }
+            if (res.statusCode >= 200 && res.statusCode < 300 && data && typeof data === "object") return data;
+            lastError = (data && data.error) || `재생 정보를 불러오지 못했습니다. (HTTP ${res.statusCode})`;
+            if (res.statusCode !== 401 && res.statusCode !== 403) break;
+        }
+        throw new Error(lastError || "재생 정보를 불러오지 못했습니다.");
+    }
+
+    async directVideos(info) {
+        const masterUrl = absoluteUrl(info.videoUrl || info.backupUrl, this.baseUrl + "/");
+        if (!masterUrl) throw new Error("영상 주소를 찾지 못했습니다.");
+        const headers = { "User-Agent": USER_AGENT, Referer: this.baseUrl + "/" };
+        const subtitles = [];
+        if (info.subtitleUrl) {
+            const sub = coverUrl(info.subtitleUrl, masterUrl);
+            if (sub) subtitles.push({ file: sub, label: "한국어" });
+        }
+        let variants = [];
+        try {
+            const res = await this.client.get(masterUrl, headers);
+            if (res.statusCode >= 200 && res.statusCode < 300) variants = parseMasterPlaylist(res.body, masterUrl);
+        } catch { variants = []; }
+        if (!variants.length) {
+            return [{ url: masterUrl, originalUrl: masterUrl, quality: "자동 (HLS)", headers, subtitles }];
+        }
+        variants.sort((a, b) => (b.height || 0) - (a.height || 0) || (b.bandwidth || 0) - (a.bandwidth || 0));
+        return variants.map((variant, index) => ({
+            url: variant.url,
+            originalUrl: variant.url,
+            quality: variant.height ? `${variant.height}p` : `화질 ${index + 1}`,
+            headers,
+            subtitles
+        }));
+    }
+
+    // tvwiki sources hand out a bunny-video.com player page; its HLS playlist is c.html?token=... (no .m3u8).
+    async bunnyVideos(playerUrl) {
+        const embedUrl = absoluteUrl(playerUrl, this.baseUrl + "/");
+        const res = await this.httpGet(embedUrl, { "User-Agent": USER_AGENT, Referer: this.baseUrl + "/" });
+        const blob = jsonAfter(res.body, "window.TVP_CONFIG=");
+        if (!blob) throw new Error("플레이어 설정을 찾지 못했습니다.");
+        let cfg;
+        try { cfg = JSON.parse(blob); } catch { throw new Error("플레이어 설정을 해석하지 못했습니다."); }
+        const src = absoluteUrl(String(cfg.src || ""), embedUrl);
+        if (!src) throw new Error("영상 주소를 찾지 못했습니다.");
+        const register = cfg.iosOld;
+        if (register && register.url && register.c && register.auth) {
+            try {
+                await this.client.post(absoluteUrl(register.url, embedUrl), {
+                    "User-Agent": USER_AGENT,
+                    "Content-Type": "application/json",
+                    "Accept": "*/*",
+                    "Origin": BUNNY_ORIGIN,
+                    "Referer": BUNNY_ORIGIN + "/"
+                }, { c: register.c, auth: register.auth, t: register.t });
+            } catch { /* optional registration; the playlist still loads without it */ }
+        }
+        const sid = randomSid();
+        let playlistUrl = src + (src.includes("?") ? "&" : "?") + "sid=" + sid;
+        if (cfg.mode === "relay" && cfg.host) {
+            const rest = src.replace(/^https?:\/\/[^/]+/i, "");
+            playlistUrl = `${BUNNY_ORIGIN}/player-stream/${cfg.host}${rest}${rest.includes("?") ? "&" : "?"}sid=${sid}`;
+        }
+        const headers = { "User-Agent": USER_AGENT, Referer: BUNNY_ORIGIN + "/", Origin: BUNNY_ORIGIN };
+        if (typeof createHlsProxyUrl !== "function") throw new Error("이 소스는 최신 Glitch 앱이 필요합니다.");
+        const proxied = await createHlsProxyUrl(playlistUrl, headers);
+        if (!proxied) throw new Error("영상 주소를 준비하지 못했습니다.");
+        return [{ url: String(proxied), originalUrl: playlistUrl, quality: "자동 (HLS)", headers, subtitles: [] }];
+    }
+
+    async getVideoList(url) {
+        const episodeUrl = absoluteUrl(String(url || "").trim(), this.baseUrl + "/");
+        if (!/\/api\/playback\/\d+\/[^/?#]+/i.test(episodeUrl)) throw new Error("잘못된 회차 주소입니다.");
+        const info = await this.playback(episodeUrl);
+        if (info.videoUrl || info.backupUrl) return await this.directVideos(info);
+        if (info.playerUrl) return await this.bunnyVideos(info.playerUrl);
+        throw new Error("재생 주소를 찾지 못했습니다.");
+    }
+}
