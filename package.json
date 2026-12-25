@@ -1,0 +1,1 @@
+{"name":"mangayomi-repo","private":true,"type":"module","scripts":{"test":"node test/check-anilife.mjs && node test/check-tvwiki.mjs"},"devDependencies":{"linkedom":"^0.18.15"}}

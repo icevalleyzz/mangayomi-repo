@@ -1,6 +1,6 @@
-# 망가요미 애니라이프 소스 (anilife01.tv)
+# 망가요미 확장 (애니라이프 · 티비위키)
 
-Mangayomi Glitch용 애니메이션 확장입니다. `https://anilife01.tv` 의 공개 JSON API를 사용합니다.
+Mangayomi Glitch용 애니메이션(영상) 확장 모음입니다.
 
 ## 설치
 
@@ -10,37 +10,60 @@ Mangayomi → **더보기 → 설정 → 둘러보기 → 애니메이션 저장
 https://icevalleyzz.github.io/mangayomi-repo/index.json
 ```
 
-## 기능
+## 포함된 소스
 
-- 인기순 / 최근 업데이트 목록
-- 검색 (정렬, 연도, 상태, 요일, 유형, 장르 필터)
-- 작품 상세 및 회차 목록 (최신 회차가 위)
-- 회차 재생
-  - `anilife` / `reanime` / `linkkf` 소스: aniplayer1.site 마스터 m3u8을 화질별로 분리해 반환, 자막(VTT) 포함
-  - `tvwiki` 소스: bunny-video.com 플레이어 → everyN.poorcdn.com `c.html` HLS 재생목록을 `createHlsProxyUrl`로 프록시 (AES-128 키 포함)
-- 소스 설정의 **사이트 주소** 로 도메인이 바뀌었을 때 대응
+| 소스 | 사이트 | 게시판 |
+| --- | --- | --- |
+| 애니라이프 | anilife01.tv | 공개 JSON API (`/api/anime`, `/api/playback`) |
+| 티비위키 애니 | tvwiki27.site | `animation` 일반 애니메이션, `ani_movie` 극장판 애니메이션 |
+| 티비위키 영화 | tvwiki27.site | `movie` 영화, `kor_movie` 한국영화 |
+| 티비위키 드라마 | tvwiki27.site | `drama` 드라마, `world` 해외드라마, `short_drama` 숏폼 드라마, `old_drama` 추억의 드라마 |
+
+### 애니라이프
+
+- 인기순 / 최근 업데이트 / 검색 + 필터(정렬, 연도, 상태, 요일, 유형, 장르 40종)
+- `anilife`·`reanime`·`linkkf` 소스: aniplayer1.site 마스터 m3u8을 화질별로 분리 + VTT 자막
+- `tvwiki` 소스: bunny-video.com 플레이어 → everyN.poorcdn.com `c.html` HLS를 `createHlsProxyUrl`로 프록시
+
+### 티비위키 (애니 / 영화 / 드라마)
+
+- 인기순(조회수 높은순) / 최신순 / 검색 + 정렬 필터(최신순, 최근 등록순, 조회수순, 좋아요순)
+- 카테고리에 속한 게시판들의 목록·검색 결과를 합쳐서 반환
+- 작품 상세: 제목, 포스터, 줄거리, 장르, 전체 회차(최신 회차가 위)
+- 재생: `get_episode.php` → `create_session.php` → bunny-video.com 플레이어(`TVP_CONFIG`) → `c.html` HLS를 `createHlsProxyUrl`로 프록시 (AES-128 키 포함)
+- 두 사이트 모두 소스 설정의 **사이트 주소** 로 도메인 변경에 대응
 
 ## 구성
 
 ```
-src/anime/anilife.js    소스 코드
-src/icon/anilife.png    아이콘 (사이트 apple-touch-icon 180x180)
-docs/                   GitHub Pages 배포본 (index.json, repo.json, anime/, icon/)
-test/check-anilife.mjs  오프라인 체크 (Node 18+)
-test/live-smoke.mjs     실사이트 스모크 테스트
+src/anime/anilife.js           애니라이프 소스
+src/anime/tvwiki_*.js          티비위키 소스 3종 (tools/gen-tvwiki.mjs 로 생성)
+src/icon/*.png                 아이콘
+tools/tvwiki.template.js       티비위키 소스 템플릿
+tools/gen-tvwiki.mjs           템플릿 → 소스 3종 생성
+docs/                          GitHub Pages 배포본 (index.json, repo.json, anime/, icon/)
+test/check-anilife.mjs         애니라이프 오프라인 체크
+test/check-tvwiki.mjs          티비위키 3종 오프라인 체크 (linkedom 사용)
+test/live-smoke.mjs            애니라이프 실사이트 스모크
+test/live-tvwiki.mjs           티비위키 실사이트 스모크
 ```
 
 ## 빌드 / 업데이트
 
-`src/anime/anilife.js` 의 `version` 을 올린 뒤:
-
 ```sh
-rm -rf docs
-node "<스킬 경로>/scripts/build-repo.mjs" src docs https://icevalleyzz.github.io/mangayomi-repo "애니라이프"
+npm install                     # linkedom (테스트 전용)
+node tools/gen-tvwiki.mjs       # 티비위키 템플릿 수정 시
 node test/check-anilife.mjs
+node test/check-tvwiki.mjs
+rm -rf docs
+node "<스킬 경로>/scripts/build-repo.mjs" src docs https://icevalleyzz.github.io/mangayomi-repo "망가요미 확장"
+node test/check-tvwiki.mjs docs/anime/tvwiki_anime.js   # 배포본 검증 (각 파일)
 ```
+
+소스를 수정하면 해당 파일의 `version`(템플릿의 경우 `tools/tvwiki.template.js`)을 올려야 앱이 업데이트를 인식합니다.
 
 ## 참고
 
-- 작성 시점(2026-12-25) 기준 `anilife`/`reanime`/`linkkf` 소스의 세그먼트 CDN(`*.space`)이 Cloudflare 403(1027)을 반환했습니다. 사이트 플레이어에서도 같은 상태라면 CDN 측 문제이며, 복구되면 그대로 재생됩니다.
+- 작성 시점(2026-12-25) 기준 애니라이프의 `anilife`/`reanime`/`linkkf` 소스 세그먼트 CDN(`*.space`)이 Cloudflare 403(1027)을 반환했습니다. `tvwiki` 소스와 티비위키 소스는 정상 동작합니다.
 - 소스는 `april/mangayomi` glitch 런타임 기준으로 작성했습니다. `tvwiki` 재생에는 `createHlsProxyUrl` 이 필요합니다.
+- 티비위키는 예능/시사 게시판(`ent`, `sisa`, `ott_ent`, `old_ent`)은 현재 소스에 포함하지 않았습니다.

@@ -1,0 +1,404 @@
+const mangayomiSources = [{
+    "id": 388019865,
+    "name": "티비위키 애니",
+    "lang": "ko",
+    "baseUrl": "https://tvwiki27.site",
+    "iconUrl": "https://example.com/icon/tvwiki_anime.png",
+    "version": "1.0.0",
+    "sourceCodeLanguage": 1,
+    "itemType": 1,
+    "isManga": false,
+    "isNsfw": false,
+    "notes": "사이트 주소가 바뀌면 소스 설정의 사이트 주소를 변경하세요."
+}
+];
+
+const USER_AGENT = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36";
+const BUNNY_ORIGIN = "https://bunny-video.com";
+// Boards grouped under this source: [board path, label].
+const BOARDS = [["animation","일반 애니메이션"],["ani_movie","극장판 애니메이션"]];
+const MOVIE_BOARDS = ["movie", "kor_movie", "ani_movie"];
+// Listing sort values: [sst query value, label]. The first entry is the default.
+const SORTS = [["subidx", "최신순"], ["wr_datetime", "최근 등록순"], ["wr_hit", "조회수순"], ["wr_good", "좋아요순"]];
+
+// QuickJS has no URL global. Resolve HTTP(S) references against the containing page.
+function absoluteUrl(value, base) {
+    value = String(value || "").trim();
+    if (!value) return "";
+    if (/^[a-z][a-z0-9+.-]*:/i.test(value)) {
+        if (!/^https?:\/\/[^/?#\s]+/i.test(value)) throw new Error("Unsupported URL.");
+        return value;
+    }
+    const match = /^(https?):\/\/([^/?#]+)([^?#]*)(\?[^#]*)?/i.exec(base);
+    if (!match) throw new Error("Bad base URL.");
+    if (value.startsWith("//")) return absoluteUrl(match[1] + ":" + value, base);
+    const origin = match[1] + "://" + match[2];
+    const path = match[3] || "/";
+    if (value.startsWith("#")) return origin + path + (match[4] || "") + value;
+    if (value.startsWith("?")) return origin + path + value;
+    const parts = /^([^?#]*)([\s\S]*)$/.exec(value);
+    const segments = (parts[1].startsWith("/") ? parts[1] : path.slice(0, path.lastIndexOf("/") + 1) + parts[1]).split("/");
+    const resolved = [];
+    for (const part of segments) {
+        if (part === "..") { if (resolved.length > 1) resolved.pop(); }
+        else if (part !== ".") resolved.push(part);
+    }
+    const directory = /(?:^|\/)(?:\.|\.\.)$/.test(parts[1]);
+    return origin + (resolved.join("/") || "/") + (directory && resolved.length > 1 ? "/" : "") + parts[2];
+}
+
+function coverUrl(value, base) {
+    try { return absoluteUrl(value, base); } catch { return ""; }
+}
+
+function cleanText(value) {
+    return String(value == null ? "" : value).replace(/\s+/g, " ").trim();
+}
+
+function randomSid() {
+    const chars = "abcdefghijklmnopqrstuvwxyz0123456789";
+    let out = "";
+    for (let i = 0; i < 24; i++) out += chars[Math.floor(Math.random() * chars.length)];
+    return out;
+}
+
+function parseQuery(text) {
+    const out = {};
+    for (const part of String(text || "").split("&")) {
+        if (!part) continue;
+        const at = part.indexOf("=");
+        const key = decodeURIComponent((at < 0 ? part : part.slice(0, at)).replace(/\+/g, " "));
+        const value = at < 0 ? "" : decodeURIComponent(part.slice(at + 1).replace(/\+/g, " "));
+        out[key] = value;
+    }
+    return out;
+}
+
+// Reads the balanced {...} object that follows a marker in a script body.
+function jsonAfter(text, marker) {
+    const source = String(text || "");
+    const at = source.indexOf(marker);
+    if (at < 0) return null;
+    let start = at + marker.length;
+    while (start < source.length && /\s/.test(source[start])) start++;
+    if (source[start] !== "{") return null;
+    let depth = 0, inString = false, escaped = false;
+    for (let i = start; i < source.length; i++) {
+        const ch = source[i];
+        if (inString) {
+            if (escaped) escaped = false;
+            else if (ch === "\\") escaped = true;
+            else if (ch === '"') inString = false;
+            continue;
+        }
+        if (ch === '"') inString = true;
+        else if (ch === "{") depth++;
+        else if (ch === "}") {
+            depth--;
+            if (depth === 0) return source.slice(start, i + 1);
+        }
+    }
+    return null;
+}
+
+function pageFromHref(href) {
+    const m = /[?&]page=(\d+)/.exec(String(href || ""));
+    return m ? Number(m[1]) : 0;
+}
+
+function workTitle(doc) {
+    let name = cleanText(doc.selectFirst("#bo_v_movinfo h3").text).replace(/\s*원제\s*:.*$/i, "").trim();
+    if (name) return name;
+    const og = cleanText(doc.selectFirst('meta[property="og:title"]').attr("content"));
+    name = og.replace(/\s*다시보기\s*-\s*티비위키\s*$/, "").replace(/\s*다시보기\s*$/, "").trim();
+    if (name) return name;
+    return cleanText(doc.selectFirst("title").text).replace(/\s*다시보기\s*-\s*티비위키\s*$/, "").replace(/\s*다시보기\s*$/, "").trim();
+}
+
+class DefaultExtension extends MProvider {
+    get supportsLatest() { return true; }
+
+    // Seconds. Without it a stalled request has no limit and uses up the app's 40 s per call.
+    get client() { return this._client || (this._client = new Client({ timeout: 15 })); }
+
+    pref(key) { try { return String(new SharedPreferences().get(key) || "").trim(); } catch { return ""; } }
+
+    get baseUrl() {
+        const url = (this.pref("base_url") || this.source.baseUrl).replace(/\/+$/, "");
+        if (!/^https?:\/\/[^\/\s?#@]+$/i.test(url))
+            throw new Error("사이트 주소는 경로·쿼리·인증 정보 없는 http(s) 주소로 입력하세요.");
+        return url;
+    }
+
+    getHeaders(url) {
+        // The app passes the metadata baseUrl here; the base_url setting must win over it.
+        const origin = /^https?:\/\/[^\/?#]+/i.exec(url || "")?.[0];
+        return { "User-Agent": USER_AGENT, Referer: (!origin || origin === this.source.baseUrl ? this.baseUrl : origin) + "/" };
+    }
+
+    getSourcePreferences() {
+        return [{
+            key: "base_url",
+            editTextPreference: {
+                title: "사이트 주소",
+                summary: "비워 두면 기본 주소(https://tvwiki27.site)",
+                value: "", dialogTitle: "사이트 주소",
+                dialogMessage: "예: https://tvwiki27.site"
+            }
+        }];
+    }
+
+    pageHeaders(accept) {
+        return { "User-Agent": USER_AGENT, "Accept": accept, "Referer": this.baseUrl + "/" };
+    }
+
+    async httpGet(url, headers) {
+        let last = null;
+        for (let attempt = 0; attempt < 2; attempt++) {
+            const res = await this.client.get(url, headers);
+            if (res.statusCode >= 200 && res.statusCode < 300) return res;
+            last = res;
+            if (![408, 500, 502, 503, 504].includes(res.statusCode) || attempt === 1) break;
+            await new Promise(r => setTimeout(r, 800));
+        }
+        throw new Error(`요청 실패 (HTTP ${last ? last.statusCode : 0}).`);
+    }
+
+    sortValue(filters) {
+        const list = Array.isArray(filters) ? filters : [];
+        const filter = list.find(f => f && f.type === "sort");
+        return filter && Array.isArray(filter.values) && filter.values[filter.state]
+            ? String(filter.values[filter.state].value) : "subidx";
+    }
+
+    cards(doc, pageUrl, board) {
+        const list = [], seen = new Set();
+        const pattern = new RegExp("^(?:https?://[^/]+)?/" + board + "/(\\d+)(?:/\\d+)?(?:[?#]|$)");
+        for (const box of doc.select("#list_type .box")) {
+            const anchor = box.selectFirst("a.title2");
+            const id = (pattern.exec(String(anchor.attr("href") || "").trim()) || [])[1];
+            if (!id || seen.has(id)) continue;
+            const name = cleanText(anchor.text);
+            if (!name) continue;
+            seen.add(id);
+            const img = box.selectFirst("img");
+            const src = String(img.attr("data-src") || img.attr("src") || "").trim();
+            list.push({ name, link: `/${board}/${id}`, imageUrl: coverUrl(src, pageUrl) });
+        }
+        return list;
+    }
+
+    async boardPage(board, sst, page) {
+        const url = `${this.baseUrl}/${board}?&sst=${encodeURIComponent(sst)}&page=${page}`;
+        const res = await this.httpGet(url, this.pageHeaders("text/html,application/xhtml+xml"));
+        return { url, doc: new Document(res.body) };
+    }
+
+    async listing(sst, page) {
+        if (!Number.isInteger(page) || page < 1) throw new Error("잘못된 페이지 번호입니다.");
+        const results = await Promise.all(BOARDS.map(b => this.boardPage(b[0], sst, page).catch(() => null)));
+        if (!results.some(Boolean)) throw new Error("목록을 불러오지 못했습니다.");
+        const list = [], seen = new Set();
+        let hasNextPage = false;
+        for (let i = 0; i < BOARDS.length; i++) {
+            const result = results[i];
+            if (!result) continue;
+            const cards = this.cards(result.doc, result.url, BOARDS[i][0]);
+            for (const card of cards) {
+                if (seen.has(card.link)) continue;
+                seen.add(card.link);
+                list.push(card);
+            }
+            const maxPage = pageFromHref(result.doc.selectFirst("a.pg_page.pg_end").attr("href")) || page;
+            if (cards.length > 0 && page < maxPage) hasNextPage = true;
+        }
+        return { list, hasNextPage };
+    }
+
+    getPopular(page) { return this.listing("wr_hit", page); }
+    getLatestUpdates(page) { return this.listing("subidx", page); }
+
+    async searchBoard(board, query, sst, page) {
+        const searchSst = sst === "subidx" ? "subIdx" : sst;
+        const url = `${this.baseUrl}/bbs/search.php?ajax=1&stx=${encodeURIComponent(query)}&sst=${encodeURIComponent(searchSst)}&page=${page}&onetable=${encodeURIComponent(board)}`;
+        const res = await this.httpGet(url, {
+            "User-Agent": USER_AGENT, "Accept": "application/json", "X-Requested-With": "XMLHttpRequest",
+            "Referer": this.baseUrl + "/search"
+        });
+        try { return JSON.parse(res.body); } catch { throw new Error("검색 결과를 해석하지 못했습니다."); }
+    }
+
+    search(query, page, filters) {
+        if (!Number.isInteger(page) || page < 1) throw new Error("잘못된 페이지 번호입니다.");
+        const q = cleanText(query);
+        const sst = this.sortValue(filters);
+        if (!q) return this.listing(sst, page);
+        return Promise.all(BOARDS.map(b => this.searchBoard(b[0], q, sst, page).catch(() => null))).then(results => {
+            if (!results.some(Boolean)) throw new Error("검색 결과를 불러오지 못했습니다.");
+            const list = [], seen = new Set();
+            let hasNextPage = false;
+            for (const data of results) {
+                if (!data) continue;
+                const rows = Array.isArray(data.list) ? data.list : [];
+                for (const row of rows) {
+                    const href = String(row && row.href || "").trim().split("#")[0];
+                    const name = cleanText(row && row.wr_subject);
+                    if (!href || !name || seen.has(href)) continue;
+                    seen.add(href);
+                    list.push({ name, link: href, imageUrl: coverUrl(row.img, this.baseUrl + "/") });
+                }
+                if (rows.length > 0 && Number(data.total_page) > page) hasNextPage = true;
+            }
+            return { list, hasNextPage };
+        });
+    }
+
+    getFilterList() {
+        return [{
+            type_name: "SelectFilter", type: "sort", name: "정렬", state: 0,
+            values: SORTS.map(([value, label]) => ({ type_name: "SelectOption", name: label, value }))
+        }];
+    }
+
+    async getDetail(url) {
+        const text = String(url || "").trim();
+        const match = /\/([a-z_]+)\/(\d+)(?:[/?#]|$)/.exec(text) || /^([a-z_]+)\/(\d+)$/.exec(text);
+        if (!match) throw new Error("잘못된 작품 주소입니다.");
+        const board = match[1], id = match[2];
+        const pageUrl = `${this.baseUrl}/${board}/${id}`;
+        const res = await this.httpGet(pageUrl, this.pageHeaders("text/html,application/xhtml+xml"));
+        const doc = new Document(res.body);
+        const name = workTitle(doc);
+        if (!name) throw new Error("작품 제목을 찾지 못했습니다.");
+
+        const chapters = [], seen = new Set();
+        for (const li of doc.select("#other_list li.searchText")) {
+            const epIdx = String(li.attr("data-ep-idx") || "").trim();
+            if (!/^\d+$/.test(epIdx) || seen.has(epIdx)) continue;
+            seen.add(epIdx);
+            const title = cleanText(li.selectFirst("a.title").text) || `에피소드 ${epIdx}`;
+            let thumb = String(li.selectFirst("img").attr("data-src") || li.selectFirst("img").attr("data-original") || li.selectFirst("img").attr("src") || "").trim();
+            if (/lazyloader\.svg/i.test(thumb)) thumb = "";
+            const synopsis = cleanText(li.selectFirst("p").text);
+            const chapter = {
+                name: title,
+                url: `/bbs/get_episode.php?bo_table=${encodeURIComponent(board)}&wr_id=${encodeURIComponent(id)}&ep_idx=${encodeURIComponent(epIdx)}`,
+                dateUpload: null,
+                scanlator: null
+            };
+            if (thumb) chapter.thumbnailUrl = coverUrl(thumb, this.baseUrl + "/");
+            if (synopsis && !/^등록된 줄거리가 없습니다\.?$/.test(synopsis)) chapter.description = synopsis;
+            chapters.push(chapter);
+        }
+        if (!chapters.length) throw new Error("회차 목록을 찾지 못했습니다.");
+
+        let description = String(doc.selectFirst("#bo_v_con").text || "").trim();
+        if (/^(등록된 줄거리가 없습니다\.?|추가예정)$/.test(description)) description = "";
+        const genres = [];
+        for (const a of doc.select("dl.tags dd a")) {
+            const genre = cleanText(a.text);
+            if (!genre || genre === "트레일러 보기" || /youtube\.com/i.test(String(a.attr("href") || ""))) continue;
+            if (!genres.includes(genre)) genres.push(genre);
+        }
+        return {
+            name,
+            link: `/${board}/${id}`,
+            imageUrl: coverUrl(doc.selectFirst("#bo_v_poster img").attr("src"), pageUrl),
+            description,
+            author: "",
+            artist: "",
+            genre: genres,
+            status: MOVIE_BOARDS.includes(board) ? 1 : 5,
+            chapters
+        };
+    }
+
+    // create_session.php -> bunny-video.com player page -> TVP_CONFIG. Retries once on a transient 400.
+    async playerConfig(sessionData, episodePage) {
+        const createUrl = `${this.baseUrl}/api/create_session.php`;
+        let lastError = "";
+        for (let attempt = 0; attempt < 2; attempt++) {
+            try {
+                const sessionRes = await this.client.post(createUrl, {
+                    "User-Agent": USER_AGENT,
+                    "Content-Type": "application/json",
+                    "Accept": "application/json",
+                    "Origin": this.baseUrl,
+                    "Referer": episodePage
+                }, sessionData);
+                let session = null;
+                try { session = JSON.parse(sessionRes.body); } catch { session = null; }
+                if (!session || !session.success || !session.player_url) {
+                    lastError = (session && session.error) || `재생 세션을 만들지 못했습니다. (HTTP ${sessionRes.statusCode})`;
+                    continue;
+                }
+                const playerUrl = String(session.player_url) + "?t=" + encodeURIComponent(session.t) + "&sig=" + encodeURIComponent(session.sig);
+                const playerRes = await this.httpGet(playerUrl, { "User-Agent": USER_AGENT, "Referer": this.baseUrl + "/" });
+                const blob = jsonAfter(playerRes.body, "window.TVP_CONFIG=");
+                if (!blob) { lastError = "플레이어 설정을 찾지 못했습니다."; continue; }
+                let cfg;
+                try { cfg = JSON.parse(blob); } catch { lastError = "플레이어 설정을 해석하지 못했습니다."; continue; }
+                return { cfg, playerUrl };
+            } catch (e) {
+                lastError = String(e && e.message || e);
+            }
+        }
+        throw new Error(lastError || "재생 정보를 불러오지 못했습니다.");
+    }
+
+    // tvwiki hands out a bunny-video.com player whose HLS playlist is c.html?token=... (no .m3u8).
+    async bunnyVideos(cfg, playerUrl) {
+        const src = absoluteUrl(String(cfg.src || ""), playerUrl);
+        if (!src) throw new Error("영상 주소를 찾지 못했습니다.");
+        const register = cfg.iosOld;
+        if (register && register.url && register.c && register.auth) {
+            try {
+                await this.client.post(absoluteUrl(register.url, playerUrl), {
+                    "User-Agent": USER_AGENT,
+                    "Content-Type": "application/json",
+                    "Accept": "*/*",
+                    "Origin": BUNNY_ORIGIN,
+                    "Referer": BUNNY_ORIGIN + "/"
+                }, { c: register.c, auth: register.auth, t: register.t });
+            } catch { /* optional registration; the playlist still loads without it */ }
+        }
+        const sid = randomSid();
+        let playlistUrl = src + (src.includes("?") ? "&" : "?") + "sid=" + sid;
+        if (cfg.mode === "relay" && cfg.host) {
+            const rest = src.replace(/^https?:\/\/[^/]+/i, "");
+            playlistUrl = `${BUNNY_ORIGIN}/player-stream/${cfg.host}${rest}${rest.includes("?") ? "&" : "?"}sid=${sid}`;
+        }
+        const headers = { "User-Agent": USER_AGENT, "Referer": BUNNY_ORIGIN + "/", "Origin": BUNNY_ORIGIN };
+        if (typeof createHlsProxyUrl !== "function") throw new Error("이 소스는 최신 Glitch 앱이 필요합니다.");
+        const proxied = await createHlsProxyUrl(playlistUrl, headers);
+        if (!proxied) throw new Error("영상 주소를 준비하지 못했습니다.");
+        return [{ url: String(proxied), originalUrl: playlistUrl, quality: "자동 (HLS)", headers, subtitles: [] }];
+    }
+
+    async getVideoList(url) {
+        const episodeUrl = absoluteUrl(String(url || "").trim(), this.baseUrl + "/");
+        let params = null;
+        const queryMatch = /\/bbs\/get_episode\.php\?([^#]*)/i.exec(episodeUrl);
+        if (queryMatch) {
+            params = parseQuery(queryMatch[1]);
+        } else {
+            const pageMatch = /\/([a-z_]+)\/(\d+)\/(\d+)(?:[/?#]|$)/i.exec(episodeUrl);
+            if (!pageMatch) throw new Error("잘못된 회차 주소입니다.");
+            params = { bo_table: pageMatch[1], wr_id: pageMatch[2], ep_idx: pageMatch[3] };
+        }
+        const board = String(params.bo_table || ""), id = String(params.wr_id || ""), epIdx = String(params.ep_idx || "");
+        if (!/^[a-z_]+$/.test(board) || !/^\d+$/.test(id) || !/^\d+$/.test(epIdx)) throw new Error("잘못된 회차 주소입니다.");
+
+        const episodePage = `${this.baseUrl}/${board}/${id}/${epIdx}`;
+        const epUrl = `${this.baseUrl}/bbs/get_episode.php?bo_table=${encodeURIComponent(board)}&wr_id=${encodeURIComponent(id)}&ep_idx=${encodeURIComponent(epIdx)}`;
+        const epRes = await this.httpGet(epUrl, {
+            "User-Agent": USER_AGENT, "Accept": "application/json", "X-Requested-With": "XMLHttpRequest", "Referer": episodePage
+        });
+        let epData = null;
+        try { epData = JSON.parse(epRes.body); } catch { epData = null; }
+        const sessionData = epData && epData.success && epData.episode && epData.episode.session_data1;
+        if (!sessionData) throw new Error("재생 정보를 찾지 못했습니다.");
+        const resolved = await this.playerConfig(sessionData, episodePage);
+        return await this.bunnyVideos(resolved.cfg, resolved.playerUrl);
+    }
+}
