@@ -359,6 +359,48 @@ for (const spec of SOURCES) {
     assert.equal(noProxy[0].quality, "자동 (HLS)");
     assert.equal(noProxy[0].headers.Referer, "https://bunny-video.com/");
 
+    // key7 JSON (Level7) -> X-Hls-Key on Glitch; inline HLS data URL on MOA
+    const keyJson = readFileSync(join(here, "fixtures", "tvwiki-key7.json"), "utf8");
+    const expectedKey = "62df2e14a4960cb7cd6e75cdafa5249d";
+    const playlistText = [
+        "#EXTM3U",
+        "#EXT-X-VERSION:6",
+        '#EXT-X-KEY:METHOD=AES-128,URI="/v/key7?c=abc&token=t&expires=1&sid=s",IV=0xb400977cea284e75fdfd630578b258c6',
+        "#EXTINF:2.000000,",
+        "https://c9.rustyfield947.space/v/s/abc/seg0.css",
+        "#EXT-X-ENDLIST"
+    ].join("\n");
+    const epUrl = `/bbs/get_episode.php?bo_table=${spec.detailBoard}&wr_id=${spec.detailId}&ep_idx=${spec.detailEp}`;
+    const keySetup = (keyBody) => {
+        reset();
+        add("GET", `${BASE}/bbs/get_episode.php?bo_table=${spec.detailBoard}&wr_id=${spec.detailId}&ep_idx=${spec.detailEp}`, json(200, { success: true, episode: { session_data1: sessionData } }));
+        add("POST", `${BASE}/api/create_session.php`, json(200, { success: true, player_url: "https://bunny-video.com/v/L2GrzyT", t: 1798184747, sig: "2c629327cf405dc6e322cee1fba2f0ed" }));
+        add("GET", "https://bunny-video.com/v/L2GrzyT?t=1798184747&sig=2c629327cf405dc6e322cee1fba2f0ed", html(200, `<script>window.TVP_CONFIG=${JSON.stringify({ ...tvp, src: "https://every9.poorcdn.com/v/e/abc/c.html?token=tok&expires=1", contentId: "abc", iosOld: null })};</script>`));
+        add("GET", /^https:\/\/every9\.poorcdn\.com\/v\/e\/abc\/c\.html\?token=tok&expires=1&sid=[0-9a-z]{24}$/, json(200, playlistText));
+        add("GET", /^https:\/\/every9\.poorcdn\.com\/v\/key7\?c=abc&token=t&expires=1&sid=s$/, json(200, keyBody));
+    };
+    keySetup(keyJson);
+    const keyVideos = JSON.parse(JSON.stringify(await ext.getVideoList(epUrl)));
+    assert.equal(proxyCalls.length, 1);
+    assert.equal(proxyCalls[0].headers["X-Hls-Key"], expectedKey);
+    assert.equal(keyVideos[0].url, "http://127.0.0.1:9999/hls/1");
+    assert.equal(keyVideos[0].headers["X-Hls-Key"], undefined);
+
+    keySetup(keyJson);
+    const keyNoProxy = { ...ctx };
+    delete keyNoProxy.createHlsProxyUrl;
+    const keySandbox = vm.createContext(keyNoProxy);
+    vm.runInContext(source + "\nthis.Ext = DefaultExtension;", keySandbox);
+    const keyExt = new keySandbox.Ext();
+    const inlineVideos = JSON.parse(JSON.stringify(await keyExt.getVideoList(epUrl)));
+    assert.equal(proxyCalls.length, 0);
+    assert.ok(inlineVideos[0].url.startsWith("data:application/vnd.apple.mpegurl;base64,"));
+    const inlineBody = Buffer.from(inlineVideos[0].url.split(",")[1], "base64").toString("utf8");
+    const keyB64 = Buffer.from(expectedKey, "hex").toString("base64");
+    assert.ok(inlineBody.includes(`#EXT-X-KEY:METHOD=AES-128,URI="data:application/octet-stream;base64,${keyB64}",IV=0xb400977cea284e75fdfd630578b258c6`));
+    assert.ok(inlineBody.includes("https://c9.rustyfield947.space/v/s/abc/seg0.css"));
+    assert.match(inlineVideos[0].originalUrl, /^https:\/\/every9\.poorcdn\.com\/v\/e\/abc\/c\.html\?token=tok&expires=1&sid=[0-9a-z]{24}$/);
+
     // transient 400 from the player page -> retried once
     reset();
     let playerCalls = 0;

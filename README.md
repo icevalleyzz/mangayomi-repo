@@ -66,5 +66,6 @@ node test/check-tvwiki.mjs docs/anime/tvwiki_anime.js   # 배포본 검증 (각 
 
 - 작성 시점(2026-12-25) 기준 애니라이프의 `anilife`/`reanime`/`linkkf` 소스 세그먼트 CDN(`*.space`)이 Cloudflare 403(1027)을 반환했습니다.
 - 티비위키 계열(`tvwiki`) 재생은 `createHlsProxyUrl` 이 있으면(Mangayomi Glitch) 로컬 HLS 프록시 URL을, 없으면(MOA 등) 실제 `c.html` HLS 주소를 반환합니다. MOA는 자체 HLS 프록시로 재생합니다.
+- TVWiki의 `/v/key7` 키 응답은 회차/요청에 따라 원본 16바이트이거나 Level7 난독화 JSON입니다. 확장이 둘 다 처리합니다: Glitch에는 `X-Hls-Key`(디코딩한 32-hex)로 넘기고, MOA에는 미디어 플레이리스트에 키를 `data:` URI로 인라인한 `data:` HLS로 반환합니다(MOA `parseInlineHls` 형식).
 - MOA 호환: MOA의 Mangayomi 런타임은 HTTP 응답 본문을 1 MiB까지만 확장에 전달하므로, 회차 목록 HTML이 1 MiB를 넘는 장기 시리즈(예: 명탐정 코난 1171화)는 상세 조회가 `payload_limit`으로 실패할 수 있습니다(MOA 자체 제한).
 - 티비위키는 예능/시사 게시판(`ent`, `sisa`, `ott_ent`, `old_ent`)은 현재 소스에 포함하지 않았습니다.

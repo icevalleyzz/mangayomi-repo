@@ -4,7 +4,7 @@ const mangayomiSources = [{
     "lang": "ko",
     "baseUrl": "https://tvwiki27.site",
     "iconUrl": "https://example.com/icon/tvwiki_drama.png",
-    "version": "1.0.1",
+    "version": "1.0.2",
     "sourceCodeLanguage": 1,
     "itemType": 1,
     "isManga": false,
@@ -99,6 +99,127 @@ function jsonAfter(text, marker) {
         }
     }
     return null;
+}
+
+function base64ToBytes(text) {
+    const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let s = String(text == null ? "" : text).replace(/-/g, "+").replace(/_/g, "/").replace(/\s+/g, "");
+    while (s.length % 4) s += "=";
+    const out = [];
+    for (let i = 0; i < s.length; i += 4) {
+        const a = chars.indexOf(s[i]), b = chars.indexOf(s[i + 1]);
+        const c = s[i + 2] === "=" ? -1 : chars.indexOf(s[i + 2]);
+        const d = s[i + 3] === "=" ? -1 : chars.indexOf(s[i + 3]);
+        if (a < 0 || b < 0) break;
+        out.push((a << 2) | (b >> 4));
+        if (c >= 0) {
+            out.push(((b & 15) << 4) | (c >> 2));
+            if (d >= 0) out.push(((c & 3) << 6) | d);
+        }
+    }
+    return new Uint8Array(out);
+}
+
+function bytesToBase64(bytes) {
+    const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let out = "";
+    for (let i = 0; i < bytes.length; i += 3) {
+        const b0 = bytes[i], b1 = i + 1 < bytes.length ? bytes[i + 1] : 0, b2 = i + 2 < bytes.length ? bytes[i + 2] : 0;
+        out += chars[b0 >> 2] + chars[((b0 & 3) << 4) | (b1 >> 4)];
+        out += i + 1 < bytes.length ? chars[((b1 & 15) << 2) | (b2 >> 6)] : "=";
+        out += i + 2 < bytes.length ? chars[b2 & 63] : "=";
+    }
+    return out;
+}
+
+function textToBase64(text) {
+    const bytes = new Uint8Array(text.length);
+    for (let i = 0; i < text.length; i++) bytes[i] = text.charCodeAt(i) & 255;
+    return bytesToBase64(bytes);
+}
+
+function bytesToHex(bytes) {
+    let out = "";
+    for (let i = 0; i < bytes.length; i++) out += (bytes[i] < 16 ? "0" : "") + bytes[i].toString(16);
+    return out;
+}
+
+// TVWiki's key7 endpoint returns a Level7-obfuscated 16-byte key; mirrors player.js decodeL7().
+function decodeKey7(json) {
+    const layers = {};
+    for (const layer of json.layers || []) layers[layer.name] = layer;
+    const data = base64ToBytes(json.encrypted_key);
+    const mask = base64ToBytes(layers.final_encrypt.xor_mask);
+    const lens = layers.decoy_shuffle.segment_lengths;
+    let total = 0;
+    for (const n of lens) total += n;
+    const comb = new Uint8Array(total);
+    for (let i = 0; i < total; i++) comb[i] = data[i] ^ mask[i % mask.length];
+    const fin = [];
+    let offset = 0;
+    for (const n of lens) { fin.push(comb.subarray(offset, offset + n)); offset += n; }
+    const chained = layers.decoy_shuffle.real_positions.map(p => fin[p]);
+    let prev = base64ToBytes(layers.xor_chain.init_key);
+    const noisy = [];
+    for (const chunk of chained) {
+        const next = new Uint8Array(chunk.length);
+        for (let x = 0; x < chunk.length; x++) next[x] = chunk[x] ^ prev[x % prev.length];
+        noisy.push(next);
+        prev = chunk.subarray(0, Math.min(4, chunk.length));
+    }
+    const p1 = layers.segment_noise.perm, l3 = new Uint8Array(16);
+    for (let i = 0; i < 16; i++) l3[p1[i]] = noisy[i][0];
+    const rots = layers.bit_rotate.rotations, l2 = new Uint8Array(16);
+    for (let i = 0; i < 16; i++) {
+        const r = rots[i % rots.length] % 8, b = l3[i];
+        l2[i] = ((b >>> r) | (b << (8 - r))) & 255;
+    }
+    const inv = base64ToBytes(layers.sbox.inverse_sbox), l1 = new Uint8Array(16);
+    for (let i = 0; i < 16; i++) l1[i] = inv[l2[i]];
+    const perm = layers.bit_interleave.perm, bits = new Array(128);
+    for (let i = 0; i < 128; i++) bits[perm[i]] = (l1[i >> 3] >> (7 - (i & 7))) & 1;
+    const key = new Uint8Array(16);
+    for (let i = 0; i < 16; i++) {
+        let v = 0;
+        for (let k = 0; k < 8; k++) v = (v << 1) | bits[i * 8 + k];
+        key[i] = v;
+    }
+    return key;
+}
+
+// Accepts either the raw 16-byte key or the JSON from /v/key7 (always obfuscated since 2026-12-25).
+function keyFromBody(body) {
+    const text = String(body == null ? "" : body);
+    const trimmed = text.trim();
+    if (trimmed.startsWith("{")) {
+        try {
+            const json = JSON.parse(trimmed);
+            if (json && json.encrypted_key && Array.isArray(json.layers)) {
+                const key = decodeKey7(json);
+                if (key && key.length === 16) return key;
+            }
+        } catch { /* fall through */ }
+        return null;
+    }
+    if (text.length === 16) {
+        // Raw 16-byte key: Latin-1 (Mangayomi) keeps every byte; MOA's UTF-8 decode leaves U+FFFD, so let MOA fetch it itself.
+        const key = new Uint8Array(16);
+        for (let i = 0; i < 16; i++) {
+            const code = text.charCodeAt(i);
+            if (code > 255) return null;
+            key[i] = code;
+        }
+        return key;
+    }
+    return null;
+}
+
+// MOA's inline HLS format: media playlist as a data: URL, AES key inlined as data:application/octet-stream.
+function inlineHlsUrl(playlistText, keyBytes) {
+    const keyUri = "data:application/octet-stream;base64," + bytesToBase64(keyBytes);
+    const replaced = playlistText.replace(/(#EXT-X-KEY:[^\r\n]*\bURI=")([^"]+)(")/g, (all, pre, uri, post) => pre + keyUri + post);
+    if (replaced === playlistText) return "";
+    return "data:application/vnd.apple.mpegurl;base64," + textToBase64(replaced);
 }
 
 function pageFromHref(href) {
@@ -369,13 +490,36 @@ class DefaultExtension extends MProvider {
             playlistUrl = `${BUNNY_ORIGIN}/player-stream/${cfg.host}${rest}${rest.includes("?") ? "&" : "?"}sid=${sid}`;
         }
         const headers = { "User-Agent": USER_AGENT, "Referer": BUNNY_ORIGIN + "/", "Origin": BUNNY_ORIGIN };
-        // Mangayomi Glitch wraps c.html with its local HLS proxy; MOA (no createHlsProxyUrl) proxies it itself.
-        let videoUrl = playlistUrl;
+        // The key7 endpoint now always returns a Level7 JSON key, so decode it here.
+        let playlistText = "", keyBytes = null;
+        try {
+            const plRes = await this.client.get(playlistUrl, headers);
+            const body = String(plRes.body || "");
+            if (plRes.statusCode >= 200 && plRes.statusCode < 300 && body.trim().startsWith("#EXTM3U")) {
+                playlistText = body;
+                const keyMatch = /#EXT-X-KEY:[^\r\n]*\bMETHOD=AES-128[^\r\n]*\bURI="([^"]+)"/.exec(body);
+                if (keyMatch) {
+                    const keyUrl = absoluteUrl(keyMatch[1], playlistUrl);
+                    const keyRes = await this.client.get(keyUrl, headers);
+                    if (keyRes.statusCode >= 200 && keyRes.statusCode < 300) keyBytes = keyFromBody(keyRes.body);
+                }
+            }
+        } catch { playlistText = ""; keyBytes = null; }
         if (typeof createHlsProxyUrl === "function") {
-            const proxied = await createHlsProxyUrl(playlistUrl, headers);
-            if (proxied) videoUrl = String(proxied);
+            // Mangayomi Glitch: local HLS proxy; X-Hls-Key supplies the decoded key (Glitch 0.9.219+).
+            const proxyHeaders = Object.assign({}, headers);
+            if (keyBytes) proxyHeaders["X-Hls-Key"] = bytesToHex(keyBytes);
+            const proxied = await createHlsProxyUrl(playlistUrl, proxyHeaders);
+            return [{ url: proxied ? String(proxied) : playlistUrl, originalUrl: playlistUrl, quality: "\uc790\ub3d9 (HLS)", headers, subtitles: [] }];
         }
-        return [{ url: videoUrl, originalUrl: playlistUrl, quality: "\uc790\ub3d9 (HLS)", headers, subtitles: [] }];
+        // MOA has no createHlsProxyUrl: inline the media playlist with the decoded key so MOA can serve both.
+        if (keyBytes && playlistText && !/^#EXT-X-STREAM-INF:/m.test(playlistText)) {
+            const inline = inlineHlsUrl(playlistText, keyBytes);
+            if (inline && inline.length <= 699000) {
+                return [{ url: inline, originalUrl: playlistUrl, quality: "\uc790\ub3d9 (HLS)", headers, subtitles: [] }];
+            }
+        }
+        return [{ url: playlistUrl, originalUrl: playlistUrl, quality: "\uc790\ub3d9 (HLS)", headers, subtitles: [] }];
     }
 
     async getVideoList(url) {

@@ -344,6 +344,64 @@ const card = (id, title, image) => ({ id, title, image, bannerImage: image });
     console.log("tvwiki chain ok");
 }
 
+// ---------------------------------------------------------------- tvwiki key7 JSON (Level7) and raw key
+{
+    const keyJson = readFileSync(join(here, "fixtures", "tvwiki-key7.json"), "utf8");
+    const expectedKey = "62df2e14a4960cb7cd6e75cdafa5249d";
+    const playlistText = [
+        "#EXTM3U",
+        "#EXT-X-VERSION:6",
+        '#EXT-X-KEY:METHOD=AES-128,URI="/v/key7?c=abc&token=t&expires=1&sid=s",IV=0xb400977cea284e75fdfd630578b258c6',
+        "#EXTINF:2.000000,",
+        "https://c9.rustyfield947.space/v/s/abc/seg0.css",
+        "#EXT-X-ENDLIST"
+    ].join("\n");
+    const tvp = { src: "https://every9.poorcdn.com/v/e/abc/c.html?token=tok&expires=1", mode: "direct", host: "every9.poorcdn.com", iosOld: null };
+    const setup = (keyBody) => {
+        reset();
+        add("POST", BASE + "/api/playback/session", json(200, { token: "tok-5", expiresAt: 1 }));
+        add("GET", BASE + "/api/playback/1/1", json(200, { playerUrl: "https://bunny-video.com/anilife.php?id=x" }));
+        add("GET", "https://bunny-video.com/anilife.php?id=x", json(200, `<script>window.TVP_CONFIG=${JSON.stringify(tvp)};</script>`));
+        add("GET", /^https:\/\/every9\.poorcdn\.com\/v\/e\/abc\/c\.html\?token=tok&expires=1&sid=[0-9a-z]{24}$/, json(200, playlistText));
+        add("GET", /^https:\/\/every9\.poorcdn\.com\/v\/key7\?c=abc&token=t&expires=1&sid=s$/, json(200, keyBody));
+    };
+
+    // Glitch: decoded key goes to the proxy as X-Hls-Key
+    setup(keyJson);
+    const ext = new ctx.Ext();
+    const v1 = JSON.parse(JSON.stringify(await ext.getVideoList("/api/playback/1/1")));
+    assert.equal(proxyCalls.length, 1);
+    assert.equal(proxyCalls[0].headers["X-Hls-Key"], expectedKey);
+    assert.equal(v1[0].url, "http://127.0.0.1:9999/hls/1");
+    assert.equal(v1[0].headers["X-Hls-Key"], undefined);
+    assert.equal(requests.filter(r => r.method === "GET" && r.url.includes("/v/key7?")).length, 1);
+
+    // raw 16-byte key also becomes X-Hls-Key
+    setup("0123456789abcdef");
+    const vRaw = JSON.parse(JSON.stringify(await ext.getVideoList("/api/playback/1/1")));
+    assert.equal(proxyCalls[0].headers["X-Hls-Key"], Buffer.from("0123456789abcdef").toString("hex"));
+    assert.equal(vRaw[0].url, "http://127.0.0.1:9999/hls/1");
+
+    // MOA: inline HLS data URL with the decoded key inlined
+    setup(keyJson);
+    const saved = ctx.createHlsProxyUrl;
+    ctx.createHlsProxyUrl = undefined;
+    try {
+        const v2 = JSON.parse(JSON.stringify(await ext.getVideoList("/api/playback/1/1")));
+        assert.equal(proxyCalls.length, 0);
+        assert.ok(v2[0].url.startsWith("data:application/vnd.apple.mpegurl;base64,"));
+        const body = Buffer.from(v2[0].url.split(",")[1], "base64").toString("utf8");
+        const keyB64 = Buffer.from(expectedKey, "hex").toString("base64");
+        assert.ok(body.includes(`#EXT-X-KEY:METHOD=AES-128,URI="data:application/octet-stream;base64,${keyB64}",IV=0xb400977cea284e75fdfd630578b258c6`));
+        assert.ok(body.includes("https://c9.rustyfield947.space/v/s/abc/seg0.css"));
+        assert.match(v2[0].originalUrl, /^https:\/\/every9\.poorcdn\.com\/v\/e\/abc\/c\.html\?token=tok&expires=1&sid=[0-9a-z]{24}$/);
+        assert.equal(v2[0].headers.Referer, "https://bunny-video.com/");
+    } finally {
+        ctx.createHlsProxyUrl = saved;
+    }
+    console.log("key7 decode ok");
+}
+
 // ---------------------------------------------------------------- direct HLS (anilife/reanime/linkkf)
 {
     reset();
