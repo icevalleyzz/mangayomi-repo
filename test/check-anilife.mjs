@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const sourcePath = join(here, "..", "src", "anime", "anilife.js");
+const sourcePath = process.argv[2] || join(here, "..", "src", "anime", "anilife.js");
 const source = readFileSync(sourcePath, "utf8");
 
 const BASE = "https://anilife01.tv";
