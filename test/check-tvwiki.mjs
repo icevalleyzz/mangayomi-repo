@@ -340,6 +340,25 @@ for (const spec of SOURCES) {
     const pageVideos = JSON.parse(JSON.stringify(await ext.getVideoList(`/${spec.detailBoard}/${spec.detailId}/${spec.detailEp}`)));
     assert.equal(pageVideos.length, 1);
 
+    // MOA's QuickJS runtime has no createHlsProxyUrl: return the real playlist URL for MOA to proxy.
+    reset();
+    add("GET", `${BASE}/bbs/get_episode.php?bo_table=${spec.detailBoard}&wr_id=${spec.detailId}&ep_idx=${spec.detailEp}`, json(200, { success: true, episode: { session_data1: sessionData } }));
+    add("POST", `${BASE}/api/create_session.php`, json(200, { success: true, player_url: "https://bunny-video.com/v/L2GrzyT", t: 1798184747, sig: "2c629327cf405dc6e322cee1fba2f0ed" }));
+    add("GET", "https://bunny-video.com/v/L2GrzyT?t=1798184747&sig=2c629327cf405dc6e322cee1fba2f0ed", html(200, `<script>window.TVP_CONFIG=${JSON.stringify(tvp)};</script>`));
+    add("POST", "https://every9.poorcdn.com/v/ios-old-register", json(200, { ok: true }));
+    const noProxyGlobals = { ...ctx };
+    delete noProxyGlobals.createHlsProxyUrl;
+    const noProxySandbox = vm.createContext(noProxyGlobals);
+    vm.runInContext(source + "\nthis.Ext = DefaultExtension;", noProxySandbox);
+    const noProxyExt = new noProxySandbox.Ext();
+    const noProxy = JSON.parse(JSON.stringify(await noProxyExt.getVideoList(`/bbs/get_episode.php?bo_table=${spec.detailBoard}&wr_id=${spec.detailId}&ep_idx=${spec.detailEp}`)));
+    assert.equal(proxyCalls.length, 0);
+    assert.equal(noProxy.length, 1);
+    assert.match(noProxy[0].url, /^https:\/\/every9\.poorcdn\.com\/v\/e\/ec5b7c2a50857ae564f21975ad243f10\/c\.html\?token=.*&sid=[0-9a-z]{24}$/);
+    assert.equal(noProxy[0].url, noProxy[0].originalUrl);
+    assert.equal(noProxy[0].quality, "자동 (HLS)");
+    assert.equal(noProxy[0].headers.Referer, "https://bunny-video.com/");
+
     // transient 400 from the player page -> retried once
     reset();
     let playerCalls = 0;

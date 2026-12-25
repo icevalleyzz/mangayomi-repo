@@ -4,7 +4,7 @@ const mangayomiSources = [{
     "lang": "ko",
     "baseUrl": "https://tvwiki27.site",
     "iconUrl": "https://example.com/icon/tvwiki_anime.png",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "sourceCodeLanguage": 1,
     "itemType": 1,
     "isManga": false,
@@ -369,10 +369,13 @@ class DefaultExtension extends MProvider {
             playlistUrl = `${BUNNY_ORIGIN}/player-stream/${cfg.host}${rest}${rest.includes("?") ? "&" : "?"}sid=${sid}`;
         }
         const headers = { "User-Agent": USER_AGENT, "Referer": BUNNY_ORIGIN + "/", "Origin": BUNNY_ORIGIN };
-        if (typeof createHlsProxyUrl !== "function") throw new Error("\uc774 \uc18c\uc2a4\ub294 \ucd5c\uc2e0 Glitch \uc571\uc774 \ud544\uc694\ud569\ub2c8\ub2e4.");
-        const proxied = await createHlsProxyUrl(playlistUrl, headers);
-        if (!proxied) throw new Error("\uc601\uc0c1 \uc8fc\uc18c\ub97c \uc900\ube44\ud558\uc9c0 \ubabb\ud588\uc2b5\ub2c8\ub2e4.");
-        return [{ url: String(proxied), originalUrl: playlistUrl, quality: "\uc790\ub3d9 (HLS)", headers, subtitles: [] }];
+        // Mangayomi Glitch wraps c.html with its local HLS proxy; MOA (no createHlsProxyUrl) proxies it itself.
+        let videoUrl = playlistUrl;
+        if (typeof createHlsProxyUrl === "function") {
+            const proxied = await createHlsProxyUrl(playlistUrl, headers);
+            if (proxied) videoUrl = String(proxied);
+        }
+        return [{ url: videoUrl, originalUrl: playlistUrl, quality: "\uc790\ub3d9 (HLS)", headers, subtitles: [] }];
     }
 
     async getVideoList(url) {

@@ -5,13 +5,13 @@
     "lang": "ko",
     "baseUrl": "https://anilife01.tv",
     "iconUrl": "https://icevalleyzz.github.io/mangayomi-repo/icon/anilife.png",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "sourceCodeLanguage": 1,
     "itemType": 1,
     "isManga": false,
     "isNsfw": false,
     "notes": "사이트 주소가 바뀌면 소스 설정의 사이트 주소를 변경하세요.",
-    "sourceCodeUrl": "https://icevalleyzz.github.io/mangayomi-repo/anime/anilife.js?v=1.0.0"
+    "sourceCodeUrl": "https://icevalleyzz.github.io/mangayomi-repo/anime/anilife.js?v=1.0.1"
   },
   {
     "id": 388019865,
@@ -19,13 +19,13 @@
     "lang": "ko",
     "baseUrl": "https://tvwiki27.site",
     "iconUrl": "https://icevalleyzz.github.io/mangayomi-repo/icon/tvwiki_anime.png",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "sourceCodeLanguage": 1,
     "itemType": 1,
     "isManga": false,
     "isNsfw": false,
     "notes": "사이트 주소가 바뀌면 소스 설정의 사이트 주소를 변경하세요.",
-    "sourceCodeUrl": "https://icevalleyzz.github.io/mangayomi-repo/anime/tvwiki_anime.js?v=1.0.0"
+    "sourceCodeUrl": "https://icevalleyzz.github.io/mangayomi-repo/anime/tvwiki_anime.js?v=1.0.1"
   },
   {
     "id": 1703834777,
@@ -33,13 +33,13 @@
     "lang": "ko",
     "baseUrl": "https://tvwiki27.site",
     "iconUrl": "https://icevalleyzz.github.io/mangayomi-repo/icon/tvwiki_drama.png",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "sourceCodeLanguage": 1,
     "itemType": 1,
     "isManga": false,
     "isNsfw": false,
     "notes": "사이트 주소가 바뀌면 소스 설정의 사이트 주소를 변경하세요.",
-    "sourceCodeUrl": "https://icevalleyzz.github.io/mangayomi-repo/anime/tvwiki_drama.js?v=1.0.0"
+    "sourceCodeUrl": "https://icevalleyzz.github.io/mangayomi-repo/anime/tvwiki_drama.js?v=1.0.1"
   },
   {
     "id": 501343824,
@@ -47,12 +47,12 @@
     "lang": "ko",
     "baseUrl": "https://tvwiki27.site",
     "iconUrl": "https://icevalleyzz.github.io/mangayomi-repo/icon/tvwiki_movie.png",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "sourceCodeLanguage": 1,
     "itemType": 1,
     "isManga": false,
     "isNsfw": false,
     "notes": "사이트 주소가 바뀌면 소스 설정의 사이트 주소를 변경하세요.",
-    "sourceCodeUrl": "https://icevalleyzz.github.io/mangayomi-repo/anime/tvwiki_movie.js?v=1.0.0"
+    "sourceCodeUrl": "https://icevalleyzz.github.io/mangayomi-repo/anime/tvwiki_movie.js?v=1.0.1"
   }
 ]

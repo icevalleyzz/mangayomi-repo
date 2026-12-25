@@ -4,7 +4,7 @@ const mangayomiSources = [{
     "lang": "ko",
     "baseUrl": "https://anilife01.tv",
     "iconUrl": "https://example.com/icon/anilife.png",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "sourceCodeLanguage": 1,
     "itemType": 1,
     "isManga": false,
@@ -446,10 +446,13 @@ class DefaultExtension extends MProvider {
             playlistUrl = `${BUNNY_ORIGIN}/player-stream/${cfg.host}${rest}${rest.includes("?") ? "&" : "?"}sid=${sid}`;
         }
         const headers = { "User-Agent": USER_AGENT, Referer: BUNNY_ORIGIN + "/", Origin: BUNNY_ORIGIN };
-        if (typeof createHlsProxyUrl !== "function") throw new Error("이 소스는 최신 Glitch 앱이 필요합니다.");
-        const proxied = await createHlsProxyUrl(playlistUrl, headers);
-        if (!proxied) throw new Error("영상 주소를 준비하지 못했습니다.");
-        return [{ url: String(proxied), originalUrl: playlistUrl, quality: "자동 (HLS)", headers, subtitles: [] }];
+        // Mangayomi Glitch wraps c.html with its local HLS proxy; MOA (no createHlsProxyUrl) proxies it itself.
+        let videoUrl = playlistUrl;
+        if (typeof createHlsProxyUrl === "function") {
+            const proxied = await createHlsProxyUrl(playlistUrl, headers);
+            if (proxied) videoUrl = String(proxied);
+        }
+        return [{ url: videoUrl, originalUrl: playlistUrl, quality: "자동 (HLS)", headers, subtitles: [] }];
     }
 
     async getVideoList(url) {

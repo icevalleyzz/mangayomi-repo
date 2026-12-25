@@ -320,6 +320,27 @@ const card = (id, title, image) => ({ id, title, image, bannerImage: image });
     assert.equal(videos[0].quality, "자동 (HLS)");
     assert.deepEqual(videos[0].subtitles, []);
     assert.equal(videos[0].headers.Referer, "https://bunny-video.com/");
+
+    // MOA's QuickJS runtime has no createHlsProxyUrl: return the real playlist URL for the host to proxy.
+    reset();
+    add("POST", BASE + "/api/playback/session", json(200, { token: "tok-4", expiresAt: 1 }, { "set-cookie": "__Secure-anl_play=abc; Path=/api/" }));
+    add("GET", BASE + "/api/playback/21596/1", json(200, { playerUrl: "https://bunny-video.com/anilife.php?id=wrqCYiI" }));
+    add("GET", "https://bunny-video.com/anilife.php?id=wrqCYiI", json(200, `<script>window.TVP_CONFIG=${JSON.stringify(tvp)};</script>`));
+    add("POST", "https://every9.poorcdn.com/v/ios-old-register", json(200, { ok: true }));
+    const savedProxy = ctx.createHlsProxyUrl;
+    ctx.createHlsProxyUrl = undefined;
+    try {
+        const noProxy = JSON.parse(JSON.stringify(await ext.getVideoList("/api/playback/21596/1")));
+        assert.equal(proxyCalls.length, 0);
+        assert.equal(noProxy.length, 1);
+        assert.match(noProxy[0].url, /^https:\/\/every9\.poorcdn\.com\/v\/e\/ad85ef704c66f23877eb15f1ad553056\/c\.html\?token=.*&sid=[0-9a-z]{24}$/);
+        assert.equal(noProxy[0].url, noProxy[0].originalUrl);
+        assert.equal(noProxy[0].quality, "자동 (HLS)");
+        assert.equal(noProxy[0].headers.Referer, "https://bunny-video.com/");
+        assert.equal(noProxy[0].headers.Origin, "https://bunny-video.com");
+    } finally {
+        ctx.createHlsProxyUrl = savedProxy;
+    }
     console.log("tvwiki chain ok");
 }
 
